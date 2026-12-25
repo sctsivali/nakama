@@ -53,11 +53,13 @@ const TOKEN_URL = "https://auth.x.ai/oauth2/token";
 
 export const XAI_OAUTH_BASE_URL = "https://cli-chat-proxy.grok.com/v1";
 
+// xAI rejects old Grok CLI versions with HTTP 426. Override without a rebuild
+// via NAKAMA_XAI_CLIENT_VERSION when xAI raises the minimum again.
 export const XAI_OAUTH_HEADERS = {
   "User-Agent": "xai-grok-cli",
   "X-XAI-Token-Auth": "xai-grok-cli",
   "x-grok-client-identifier": "grok-shell",
-  "x-grok-client-version": "0.2.103",
+  "x-grok-client-version": process.env.NAKAMA_XAI_CLIENT_VERSION || "1.0.116",
 };
 
 const sessions = new Map<
