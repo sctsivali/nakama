@@ -7,7 +7,7 @@ import {
 import { Button } from "@nakama/ui/button";
 import { Input } from "@nakama/ui/input";
 import { ArrowLeft02Icon } from "hugeicons-react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { MfaCodeInput } from "@/components/MfaCodeInput";
 import { useAppContext } from "@/context/use-app-context";
@@ -267,6 +267,85 @@ function LoginFormFields({
   );
 }
 
+interface SsoConfig {
+  disablePasswordLogin: boolean;
+  enabled: boolean;
+  label: string | null;
+  startUrl: string | null;
+}
+
+function useSsoConfig(): SsoConfig | null {
+  const [config, setConfig] = useState<SsoConfig | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    fetch("/v1/auth/oidc/config", { signal: controller.signal })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((body: SsoConfig | null) => setConfig(body?.enabled ? body : null))
+      .catch(() => setConfig(null));
+
+    return () => controller.abort();
+  }, []);
+
+  return config;
+}
+
+function SsoButton({ sso }: { sso: SsoConfig }) {
+  return (
+    <Button
+      className="w-full"
+      onClick={() =>
+        window.location.assign(sso.startUrl ?? "/v1/auth/oidc/start")
+      }
+      type="button"
+    >
+      {sso.label ?? "Sign in with SSO"}
+    </Button>
+  );
+}
+
+function SsoLogin({
+  children,
+  error,
+  show,
+  sso,
+}: {
+  children: ReactNode;
+  error: string | null;
+  show: boolean;
+  sso: SsoConfig | null;
+}) {
+  if (!(sso && show)) {
+    return children;
+  }
+
+  if (sso.disablePasswordLogin) {
+    return (
+      <div className="space-y-4">
+        {error ? (
+          <div className="rounded-md bg-red-50 px-3 py-2 text-red-800 text-sm dark:bg-red-950/30 dark:text-red-200">
+            {error}
+          </div>
+        ) : null}
+        <SsoButton sso={sso} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <SsoButton sso={sso} />
+      <div className="flex items-center gap-3 text-muted-foreground text-xs uppercase">
+        <span className="h-px flex-1 bg-border" />
+        <span>or</span>
+        <span className="h-px flex-1 bg-border" />
+      </div>
+      {children}
+    </div>
+  );
+}
+
 function LoginFormActions({
   demoLogin,
   error,
@@ -366,7 +445,12 @@ export function LoginPage() {
   // One code field: only one of authenticator or backup code shows at a time.
   const [code, setCode] = useState("");
   const [loginStep, setLoginStep] = useState<LoginStep>(CREDENTIALS);
-  const [error, setError] = useState<string | null>(null);
+
+  const [error, setError] = useState<string | null>(() =>
+    new URLSearchParams(window.location.search).get("sso_error")
+  );
+
+  const sso = useSsoConfig();
   const [isSubmitting, setIsSubmitting] = useState(false);
   // Back starts a new attempt, so a passkey flow still in flight stops.
   const passkeyAttempt = useRef(0);
@@ -532,51 +616,57 @@ export function LoginPage() {
           resolvedTheme={resolvedTheme}
           verifying={loginStep.step !== "credentials"}
         />
-        <form className="space-y-4" onSubmit={handleSubmit}>
-          <LoginFormFields
-            code={code}
-            email={email}
-            loginStep={loginStep}
-            onBack={backToCredentials}
-            onCodeChange={setCode}
-            onEmailChange={setEmail}
-            onPasswordChange={setPassword}
-            onToggleMfaMethod={() => {
-              setLoginStep((current) =>
-                current.step === "mfa"
-                  ? {
-                      ...current,
-                      method: current.method === "totp" ? "backup" : "totp",
-                    }
-                  : current
-              );
-              setCode("");
-            }}
-            onUseMfaFallback={() => {
-              if (loginStep.step !== "passkey" || !loginStep.fallback) {
-                return;
-              }
+        <SsoLogin
+          error={error}
+          show={loginStep.step === "credentials" && !demoLogin}
+          sso={sso}
+        >
+          <form className="space-y-4" onSubmit={handleSubmit}>
+            <LoginFormFields
+              code={code}
+              email={email}
+              loginStep={loginStep}
+              onBack={backToCredentials}
+              onCodeChange={setCode}
+              onEmailChange={setEmail}
+              onPasswordChange={setPassword}
+              onToggleMfaMethod={() => {
+                setLoginStep((current) =>
+                  current.step === "mfa"
+                    ? {
+                        ...current,
+                        method: current.method === "totp" ? "backup" : "totp",
+                      }
+                    : current
+                );
+                setCode("");
+              }}
+              onUseMfaFallback={() => {
+                if (loginStep.step !== "passkey" || !loginStep.fallback) {
+                  return;
+                }
 
-              const { totpEnabled } = loginStep.fallback;
-              stopPasskey();
-              setLoginStep({
-                method: totpEnabled ? "totp" : "backup",
-                step: "mfa",
-                totpEnabled,
-              });
-              setCode("");
-              setError(null);
-            }}
-            password={password}
-          />
-          <LoginFormActions
-            demoLogin={demoLogin}
-            error={error}
-            isSubmitting={isSubmitting}
-            onPasskeyLogin={() => void handlePasskeyLogin()}
-            step={loginStep.step}
-          />
-        </form>
+                const { totpEnabled } = loginStep.fallback;
+                stopPasskey();
+                setLoginStep({
+                  method: totpEnabled ? "totp" : "backup",
+                  step: "mfa",
+                  totpEnabled,
+                });
+                setCode("");
+                setError(null);
+              }}
+              password={password}
+            />
+            <LoginFormActions
+              demoLogin={demoLogin}
+              error={error}
+              isSubmitting={isSubmitting}
+              onPasskeyLogin={() => void handlePasskeyLogin()}
+              step={loginStep.step}
+            />
+          </form>
+        </SsoLogin>
       </div>
     </div>
   );

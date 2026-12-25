@@ -28,6 +28,7 @@ import { registerAgentGroupRoutes } from "./routes/agent-groups";
 import { registerArtifactShareRoutes } from "./routes/artifact-shares";
 import { registerAuditEventRoutes } from "./routes/audit-events";
 import { registerAuthRoutes } from "./routes/auth";
+import { registerOidcAuthRoutes } from "./routes/auth-oidc";
 import { registerAutomationWorkerSettingsRoutes } from "./routes/automation-worker-settings";
 import { registerAutomationRoutes } from "./routes/automations";
 import { registerCodeSessionRoutes } from "./routes/code-sessions";
@@ -479,6 +480,7 @@ export function createHonoApp(options: ServerOptions) {
   registerSystemRoutes(app, options);
   registerAuditEventRoutes(app, options);
   registerAuthRoutes(app, options);
+  registerOidcAuthRoutes(app, options);
   registerSetupImportRoutes(app, options);
   registerWorkerRoutes(app, options);
   registerModelRoutes(app, options);
