@@ -156,33 +156,47 @@ describe("GET /v1/system/version", () => {
     });
   });
 
-  test("a fork release channel offers only its own releases and reports upstream", async () => {
-    process.env.NAKAMA_RELEASE_VERSION_URL = "https://fork.example/VERSION";
+  test("a fork release channel offers only its own release tags and reports upstream", async () => {
+    // A real repository with release tags, read the same way as on the server.
+    const repo = mkdtempSync(join(tmpdir(), "nakama-release-git-"));
+
+    const git = (...args: string[]) =>
+      Bun.spawnSync(["git", "-C", repo, ...args], {
+        env: {
+          ...process.env,
+          GIT_AUTHOR_EMAIL: "t@example.com",
+          GIT_AUTHOR_NAME: "t",
+          GIT_COMMITTER_EMAIL: "t@example.com",
+          GIT_COMMITTER_NAME: "t",
+        },
+      });
+
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "release");
+
+    for (const tag of [
+      "v0.4.84-orca.2",
+      "v0.4.84-orca.10",
+      "v0.4.84",
+      "vnext",
+    ]) {
+      git("tag", tag);
+    }
+
+    process.env.NAKAMA_RELEASE_GIT = repo;
     process.env.NAKAMA_RELEASE_PAGE_URL = "https://fork.example/releases/v";
 
     try {
-      const fetched: string[] = [];
-
-      globalThis.fetch = asTestFetch(
-        mock(async (input: RequestInfo | URL) => {
-          const url = String(input);
-          fetched.push(url);
-
-          return new Response(
-            url === "https://fork.example/VERSION"
-              ? "0.4.84-orca.2\n"
-              : "0.4.87"
-          );
-        })
-      );
+      const upstream = mock(async () => new Response("0.4.87"));
+      globalThis.fetch = asTestFetch(upstream);
 
       // Later than every clock above, so no cached release is used.
       const later = Date.now() + 12 * 60 * 60 * 1000;
 
-      expect(await checkNakamaVersion("0.4.84-orca.1", later)).toEqual({
-        current: "0.4.84-orca.1",
-        latest: "0.4.84-orca.2",
-        releaseUrl: "https://fork.example/releases/v0.4.84-orca.2",
+      expect(await checkNakamaVersion("0.4.84-orca.2", later)).toEqual({
+        current: "0.4.84-orca.2",
+        latest: "0.4.84-orca.10",
+        releaseUrl: "https://fork.example/releases/v0.4.84-orca.10",
         updateAvailable: true,
         upstream: {
           latest: "0.4.87",
@@ -192,18 +206,15 @@ describe("GET /v1/system/version", () => {
         },
       });
 
-      expect(fetched).toContain("https://fork.example/VERSION");
+      // Only upstream goes over HTTP.
+      expect(upstream).toHaveBeenCalledTimes(1);
 
-      const same = await checkNakamaVersion("0.4.84-orca.2", later);
+      const same = await checkNakamaVersion("0.4.84-orca.10", later);
       expect(same.updateAvailable).toBe(false);
 
       // Upstream down: the fork answer still comes, with upstream null.
       globalThis.fetch = asTestFetch(
-        mock(async (input: RequestInfo | URL) =>
-          String(input) === "https://fork.example/VERSION"
-            ? new Response("0.4.87-orca.1")
-            : new Response("down", { status: 503 })
-        )
+        mock(async () => new Response("down", { status: 503 }))
       );
 
       const down = await checkNakamaVersion(
@@ -211,11 +222,12 @@ describe("GET /v1/system/version", () => {
         later + 24 * 60 * 60 * 1000
       );
 
-      expect(down.latest).toBe("0.4.87-orca.1");
+      expect(down.latest).toBe("0.4.84-orca.10");
       expect(down.upstream).toBeNull();
     } finally {
-      delete process.env.NAKAMA_RELEASE_VERSION_URL;
+      delete process.env.NAKAMA_RELEASE_GIT;
       delete process.env.NAKAMA_RELEASE_PAGE_URL;
+      rmSync(repo, { force: true, recursive: true });
     }
   });
 

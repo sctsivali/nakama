@@ -7,14 +7,14 @@
 #
 # A fork sets NAKAMA_IMAGE_REPO to a local image name and NAKAMA_BUILD_GIT to its
 # own git repository: a version X is then built from tag vX of that repository,
-# never pulled. NAKAMA_UPDATER_AUTO_URL names a file with the newest release; the
-# updater upgrades to it by itself, checked every NAKAMA_UPDATER_AUTO_EVERY seconds.
+# never pulled. With NAKAMA_UPDATER_AUTO=true the updater upgrades by itself to
+# the newest vX.Y.Z-orca.N tag there, checked every NAKAMA_UPDATER_AUTO_EVERY seconds.
 set -u
 
 REPO=${NAKAMA_IMAGE_REPO:-ghcr.io/ahmadrosid/nakama}
 BUILD_GIT=${NAKAMA_BUILD_GIT:-}
 BUILD_ARGS=${NAKAMA_BUILD_ARGS:-}
-AUTO_URL=${NAKAMA_UPDATER_AUTO_URL:-}
+AUTO=${NAKAMA_UPDATER_AUTO:-false}
 AUTO_EVERY=${NAKAMA_UPDATER_AUTO_EVERY:-3600}
 VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+(-orca\.[0-9]+)?$'
 UPDATES=/updates
@@ -196,16 +196,21 @@ prune() {
   docker builder prune -f --filter until=168h >/dev/null 2>&1
 }
 
-# Reads the newest release of the fork through the nakama container, which
-# has the network and a fetch. Prints nothing when it is not a release version.
+# The newest release tag of the fork, read from git: no CDN cache in between.
 auto_latest() {
-  in_nakama "const r = await fetch(\"$AUTO_URL\", { signal: AbortSignal.timeout(10000) }); if (r.ok) console.log((await r.text()).trim())" 2>/dev/null |
-    grep -E "$VERSION_RE"
+  timeout 30 git ls-remote --tags --refs "$BUILD_GIT" 'v*-orca.*' 2>/dev/null |
+    sed 's|.*refs/tags/v||' | grep -E "$VERSION_RE" | {
+      best=""
+      while read -r v; do
+        if [ -z "$best" ] || newer "$v" "$best"; then best=$v; fi
+      done
+      [ -n "$best" ] && echo "$best"
+    }
 }
 
 AUTO_LAST=0
 auto_check() {
-  [ -n "$AUTO_URL" ] || return 0
+  [ "$AUTO" = true ] && [ -n "$BUILD_GIT" ] || return 0
   now=$(date +%s)
   [ $((now - AUTO_LAST)) -ge "$AUTO_EVERY" ] || return 0
   AUTO_LAST=$now

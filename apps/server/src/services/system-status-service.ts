@@ -1,5 +1,7 @@
+import { execFile } from "node:child_process";
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import type {
   HealthResponse,
   LlmUsageStats,
@@ -344,17 +346,20 @@ type ReleaseChannel = { pageUrl: string; versionUrl: string };
 
 type ReleaseChannels = { own: ReleaseChannel; upstream: ReleaseChannel | null };
 
-/** A fork sets NAKAMA_RELEASE_VERSION_URL so updates come only from its own
- * releases. Upstream is then reported next to it, never offered as an update. */
+// A source that starts with this is a git repository: its newest vX.Y.Z-orca.N tag.
+const GIT_SOURCE = "git+";
+
+/** A fork sets NAKAMA_RELEASE_GIT so updates come only from the release tags of
+ * its own repository. Upstream is then reported next to it, never offered as an update. */
 function releaseChannels(): ReleaseChannels {
   const upstream = {
     pageUrl: UPSTREAM_RELEASE_PAGE,
     versionUrl: UPSTREAM_VERSION_URL,
   };
 
-  const versionUrl = process.env.NAKAMA_RELEASE_VERSION_URL?.trim();
+  const repository = process.env.NAKAMA_RELEASE_GIT?.trim();
 
-  if (!versionUrl) {
+  if (!repository) {
     return { own: upstream, upstream: null };
   }
 
@@ -362,7 +367,7 @@ function releaseChannels(): ReleaseChannels {
     own: {
       pageUrl:
         process.env.NAKAMA_RELEASE_PAGE_URL?.trim() || UPSTREAM_RELEASE_PAGE,
-      versionUrl,
+      versionUrl: `${GIT_SOURCE}${repository}`,
     },
     upstream,
   };
@@ -405,6 +410,43 @@ function isNewer(latest: string, current: string): boolean {
   return (diff ?? 0) > 0;
 }
 
+const execFileAsync = promisify(execFile);
+
+/** Reads tags straight from git: a CDN copy of a version file can stay stale for minutes. */
+async function readNewestTag(repository: string): Promise<string | null> {
+  const { stdout } = await execFileAsync(
+    "git",
+    ["ls-remote", "--tags", "--refs", repository, "v*-orca.*"],
+    {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      maxBuffer: 1024 * 1024,
+      timeout: 10_000,
+    }
+  );
+
+  let newest: string | null = null;
+
+  for (const line of stdout.split("\n")) {
+    const tag = line.split("refs/tags/")[1]?.trim();
+
+    if (tag && isReleaseVersion(tag) && (!newest || isNewer(tag, newest))) {
+      newest = tag;
+    }
+  }
+
+  return newest;
+}
+
+async function readVersionText(source: string): Promise<string | null> {
+  if (source.startsWith(GIT_SOURCE)) {
+    return await readNewestTag(source.slice(GIT_SOURCE.length));
+  }
+
+  const response = await fetch(source, { signal: AbortSignal.timeout(10_000) });
+
+  return response.ok ? await response.text() : null;
+}
+
 /** Cached for 10 minutes; a failure is cached for 1 minute. A clock that moved
  * back before an entry was stored makes it stale too. */
 async function readLatestVersion(
@@ -433,9 +475,9 @@ async function readLatestVersion(
 
   // The timeout also covers the body read, so text() can reject too.
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+    const text = await readVersionText(url);
 
-    parts = response.ok ? versionParts(await response.text()) : null;
+    parts = text ? versionParts(text) : null;
   } catch {
     parts = null;
   }
