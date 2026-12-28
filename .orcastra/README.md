@@ -23,5 +23,6 @@ Settings → Version shows "Upstream X.Y.Z · not merged yet".
 
 - `.env`: `NAKAMA_VERSION` (written by the updater), `COMPOSE_PROFILES=updater`.
 - Progress: Settings → Version, or `docker compose logs updater`.
+- Backups: `pre-upgrade-<version>-<time>.tar.gz` in the data backups, newest 3 kept.
 - Manual rollback: Settings → Version → Previous versions → Restore.
 - Stop auto updates: set `NAKAMA_UPDATER_AUTO=false` in the override, `docker compose up -d updater`.
