@@ -19,3 +19,10 @@ Settings → Version shows "Upstream X.Y.Z · not merged yet".
 
 1. `git fetch upstream --tags && git rebase vX.Y.Z` (or merge) on `orcastra`.
 2. Run the tests, then release `X.Y.Z-orca.1` as above.
+
+## Server (central3, Incus container `nakama`, `/opt/nakama`)
+
+- `.env`: `NAKAMA_VERSION` (written by the updater), `COMPOSE_PROFILES=updater`.
+- Progress: Settings → Version, or `docker compose logs updater`.
+- Manual rollback: Settings → Version → Previous versions → Restore.
+- Stop auto updates: remove `NAKAMA_UPDATER_AUTO_URL` from the override, `docker compose up -d updater`.
