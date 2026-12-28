@@ -1,4 +1,7 @@
-import type { NakamaUpgradeResponse } from "@nakama/core/contract";
+import type {
+  NakamaUpgradeResponse,
+  NakamaVersionResponse,
+} from "@nakama/core/contract";
 import { Button } from "@nakama/ui/button";
 import { ConfirmDialog } from "@nakama/ui/dialog";
 import { Spinner } from "@nakama/ui/spinner";
@@ -35,16 +38,54 @@ function VersionStatus({
     return null;
   }
 
-  if (!query.data.updateAvailable) {
-    return <p className="text-muted-foreground text-xs">Up to date</p>;
+  return (
+    <>
+      {query.data.updateAvailable ? (
+        <p className="text-xs" role="status">
+          {query.data.latest} available ·{" "}
+          <a
+            className="underline underline-offset-2"
+            href={query.data.releaseUrl}
+            rel="noreferrer"
+            target="_blank"
+          >
+            Release notes
+          </a>
+        </p>
+      ) : (
+        <p className="text-muted-foreground text-xs">Up to date</p>
+      )}
+      <UpstreamStatus upstream={query.data.upstream} />
+    </>
+  );
+}
+
+/** A fork updates only from its own releases; upstream is shown so it can be merged in. */
+function UpstreamStatus({
+  upstream,
+}: {
+  upstream: NakamaVersionResponse["upstream"];
+}) {
+  if (upstream === undefined) {
+    return null;
+  }
+
+  if (upstream === null) {
+    return (
+      <p className="text-muted-foreground text-xs">Upstream unreachable</p>
+    );
   }
 
   return (
-    <p className="text-xs" role="status">
-      {query.data.latest} available ·{" "}
+    <p
+      className={upstream.newer ? "text-xs" : "text-muted-foreground text-xs"}
+      role="status"
+    >
+      Upstream {upstream.latest}
+      {upstream.newer ? " · not merged yet · " : " · merged · "}
       <a
         className="underline underline-offset-2"
-        href={query.data.releaseUrl}
+        href={upstream.releaseUrl}
         rel="noreferrer"
         target="_blank"
       >

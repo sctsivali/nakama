@@ -1,0 +1,21 @@
+# Orcastra deploy at /opt/nakama next to the upstream docker-compose.yaml.
+# Updates come only from github.com/sctsivali/nakama: the updater builds tag
+# vX locally and never pulls ghcr.io/ahmadrosid/nakama. Needs in .env:
+#   NAKAMA_VERSION=<running version>   COMPOSE_PROFILES=updater
+services:
+  nakama:
+    image: nakama-orcastra:${NAKAMA_VERSION}
+    env_file:
+      - oidc.env
+    environment:
+      - NAKAMA_RELEASE_VERSION_URL=https://raw.githubusercontent.com/sctsivali/nakama/orcastra/.orcastra/VERSION
+      - NAKAMA_RELEASE_PAGE_URL=https://github.com/sctsivali/nakama/releases/tag/v
+
+  updater:
+    environment:
+      - NAKAMA_IMAGE=nakama-orcastra:${NAKAMA_VERSION}
+      - NAKAMA_IMAGE_REPO=nakama-orcastra
+      - NAKAMA_BUILD_GIT=https://github.com/sctsivali/nakama.git
+      - NAKAMA_BUILD_ARGS=INSTALL_CODING_AGENTS=true
+      - NAKAMA_UPDATER_AUTO_URL=https://raw.githubusercontent.com/sctsivali/nakama/orcastra/.orcastra/VERSION
+      - NAKAMA_UPDATER_AUTO_EVERY=3600

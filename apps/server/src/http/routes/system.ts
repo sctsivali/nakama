@@ -14,6 +14,7 @@ import {
 import {
   checkNakamaVersion,
   isOnboardingEnabled,
+  isReleaseVersion,
   isUpdateCheckEnabled,
   readUpgradeState,
   requestUpgrade,
@@ -222,6 +223,14 @@ export function registerSystemRoutes(
                 latest: z.string(),
                 releaseUrl: z.string(),
                 updateAvailable: z.boolean(),
+                upstream: z
+                  .object({
+                    latest: z.string(),
+                    newer: z.boolean(),
+                    releaseUrl: z.string(),
+                  })
+                  .nullable()
+                  .optional(),
               })
               .openapi("NakamaVersionResponse"),
           },
@@ -446,7 +455,7 @@ export function registerSystemRoutes(
       z
         .object({
           rollback: z.boolean().optional(),
-          version: z.string().regex(/^\d+\.\d+\.\d+$/),
+          version: z.string().refine(isReleaseVersion),
         })
         .strict()
     );

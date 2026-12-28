@@ -4,9 +4,19 @@
 # Upgrade moves the nakama service to X and puts the old image and data back
 # when X is not healthy or a table lost rows. Rollback returns to X, older or
 # newer, with the data archived when X was left. Progress goes to /updates/status.json.
+#
+# A fork sets NAKAMA_IMAGE_REPO to a local image name and NAKAMA_BUILD_GIT to its
+# own git repository: a version X is then built from tag vX of that repository,
+# never pulled. NAKAMA_UPDATER_AUTO_URL names a file with the newest release; the
+# updater upgrades to it by itself, checked every NAKAMA_UPDATER_AUTO_EVERY seconds.
 set -u
 
-REPO=ghcr.io/ahmadrosid/nakama
+REPO=${NAKAMA_IMAGE_REPO:-ghcr.io/ahmadrosid/nakama}
+BUILD_GIT=${NAKAMA_BUILD_GIT:-}
+BUILD_ARGS=${NAKAMA_BUILD_ARGS:-}
+AUTO_URL=${NAKAMA_UPDATER_AUTO_URL:-}
+AUTO_EVERY=${NAKAMA_UPDATER_AUTO_EVERY:-3600}
+VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+(-orca\.[0-9]+)?$'
 UPDATES=/updates
 COMPOSE_DIR=/compose
 ENV_FILE="$COMPOSE_DIR/.env"
@@ -80,6 +90,40 @@ pull() {
   wait "$pid"
 }
 
+# Builds $REPO:$1 from tag v$1 of the fork. A build takes minutes, so the
+# heartbeat keeps going and the page shows the build is still running.
+build() {
+  args=""
+  for arg in $BUILD_ARGS; do args="$args --build-arg $arg"; done
+  # shellcheck disable=SC2086
+  docker build -q $args --build-arg "NAKAMA_VERSION=$1" -t "$REPO:$1" "$BUILD_GIT#v$1" > /tmp/build.log 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    status running "$1" "Building $1 from the Orcastra repository."
+    sleep 5
+  done
+  wait "$pid"
+}
+
+fetch_image() {
+  if [ -n "$BUILD_GIT" ]; then build "$1"; else pull "$1"; fi
+}
+
+# True when version $1 is newer than $2. X.Y.Z-orca.N is newer than X.Y.Z.
+newer() {
+  awk -v a="$1" -v b="$2" '
+function parts(v, out,   n, x, i) {
+  sub(/-orca\./, ".", v)
+  n = split(v, x, ".")
+  for (i = 1; i <= 4; i++) out[i] = (i <= n ? x[i] + 0 : 0)
+}
+BEGIN {
+  parts(a, A); parts(b, B)
+  for (i = 1; i <= 4; i++) { if (A[i] > B[i]) exit 0; if (A[i] < B[i]) exit 1 }
+  exit 1
+}'
+}
+
 set_version() {
   if grep -q '^NAKAMA_VERSION=' "$ENV_FILE" 2>/dev/null; then
     sed -i "s/^NAKAMA_VERSION=.*/NAKAMA_VERSION=$1/" "$ENV_FILE"
@@ -105,10 +149,7 @@ restore() {
 # NAKAMA, DATA, BACKUPS, FROM and ARCHIVE for the caller.
 prepare() {
   TO=$1
-  case "$TO" in
-    *[!0-9.]* | "" | .* | *. | *..*) status failed "$TO" "Not a release version."; return 1 ;;
-  esac
-  [ "$(echo "$TO" | tr -cd . | wc -c)" -eq 2 ] || { status failed "$TO" "Not a release version."; return 1; }
+  echo "$TO" | grep -Eq "$VERSION_RE" || { status failed "$TO" "Not a release version."; return 1; }
 
   NAKAMA=$(compose ps -q nakama)
   [ -n "$NAKAMA" ] || { status failed "$TO" "The nakama service is not running."; return 1; }
@@ -119,7 +160,7 @@ prepare() {
   [ "$FROM" != "$TO" ] || { status failed "$TO" "Already on $TO."; return 1; }
 
   status running "$TO" "Downloading $TO."
-  docker image inspect "$REPO:$TO" >/dev/null 2>&1 || pull "$TO" ||
+  docker image inspect "$REPO:$TO" >/dev/null 2>&1 || fetch_image "$TO" ||
     { status failed "$TO" "Could not download $TO. Nothing was changed."; return 1; }
   # Going back names the old version, so make sure that tag exists even on :latest.
   docker tag "$(docker inspect "$NAKAMA" --format '{{.Image}}')" "$REPO:$FROM"
@@ -144,9 +185,38 @@ start() {
 }
 
 # Each archive is a full copy of the data, so keep only the newest three.
+# A built image is a gigabyte, so keep the newest three of those too. A
+# rollback to a removed version builds it again from its tag.
 prune() {
   docker run --rm --entrypoint sh -v "$BACKUPS:/backup" "$REPO:$TO" \
     -c 'ls -1t /backup/pre-upgrade-*.tar.gz | tail -n +4 | xargs -r rm -f'
+  [ -n "$BUILD_GIT" ] || return 0
+  docker images "$REPO" --format '{{.Tag}}' | grep -vx "$TO" | tail -n +3 |
+    while read -r tag; do docker rmi "$REPO:$tag" >/dev/null 2>&1; done
+  docker builder prune -f --filter until=168h >/dev/null 2>&1
+}
+
+# Reads the newest release of the fork through the nakama container, which
+# has the network and a fetch. Prints nothing when it is not a release version.
+auto_latest() {
+  in_nakama "const r = await fetch(\"$AUTO_URL\", { signal: AbortSignal.timeout(10000) }); if (r.ok) console.log((await r.text()).trim())" 2>/dev/null |
+    grep -E "$VERSION_RE"
+}
+
+AUTO_LAST=0
+auto_check() {
+  [ -n "$AUTO_URL" ] || return 0
+  now=$(date +%s)
+  [ $((now - AUTO_LAST)) -ge "$AUTO_EVERY" ] || return 0
+  AUTO_LAST=$now
+  latest=$(auto_latest) || return 0
+  current=$(running_version 2>/dev/null) || return 0
+  # A version that failed stays out until a newer one is released.
+  [ "$latest" != "$(cat "$UPDATES/auto-failed" 2>/dev/null)" ] || return 0
+  if newer "$latest" "$current"; then
+    echo "updater: auto upgrade $current -> $latest"
+    echo "upgrade $latest" > "$UPDATES/request"
+  fi
 }
 
 # This container outlives the upgrade, so without this it keeps the script of
@@ -168,6 +238,7 @@ upgrade() {
   [ -z "$LOST" ] || { restore "$TO lost rows in: $(echo $LOST)."; return; }
 
   prune
+  rm -f "$UPDATES/auto-failed"
   status done "$TO" "Updated from $FROM to $TO."
   run_shipped_script
 }
@@ -193,6 +264,7 @@ mkdir -p "$UPDATES"
 echo "updater: watching $UPDATES for project $PROJECT"
 while true; do
   touch "$UPDATES/heartbeat"
+  auto_check
   if [ -f "$UPDATES/request" ]; then
     read -r action version < "$UPDATES/request"
     # Before the request goes, so the page never sees neither of them.
@@ -200,7 +272,10 @@ while true; do
     rm -f "$UPDATES/request"
     case "$action" in
       rollback) rollback "$version" ;;
-      *) upgrade "$version" ;;
+      *)
+        upgrade "$version"
+        grep -q '"state":"done"' "$UPDATES/status.json" 2>/dev/null || echo "$version" > "$UPDATES/auto-failed"
+        ;;
     esac
   fi
   sleep 2

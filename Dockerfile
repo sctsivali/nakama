@@ -125,6 +125,10 @@ RUN test -f apps/server/src/services/javascript-tool-runner.js \
   && test -f apps/server/src/services/plugin-runner.js \
   && test -f node_modules/pm2/bin/pm2-runtime
 
+# A fork release names itself, e.g. 0.4.84-orca.1. Empty keeps package.json.
+ARG NAKAMA_VERSION=
+ENV NAKAMA_VERSION=${NAKAMA_VERSION}
+
 ENV NODE_ENV=production \
     NAKAMA_HOST=0.0.0.0 \
     NAKAMA_PORT=4310 \

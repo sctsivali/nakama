@@ -256,3 +256,57 @@ test("NAKAMA_DISABLE_UPDATE_CHECK hides the check, Update and Restore", async ()
   expect(upgradeState).not.toHaveBeenCalled();
   expect(container.querySelectorAll("button")).toHaveLength(0);
 });
+
+test("a fork shows the newest upstream release next to its own", async () => {
+  const check = spyOn(client, "getNakamaVersion").mockResolvedValue({
+    current: "0.4.84-orca.1",
+    latest: "0.4.84-orca.1",
+    releaseUrl:
+      "https://github.com/sctsivali/nakama/releases/tag/v0.4.84-orca.1",
+    updateAvailable: false,
+    upstream: {
+      latest: "0.4.87",
+      newer: true,
+      releaseUrl: "https://github.com/ahmadrosid/nakama/releases/tag/v0.4.87",
+    },
+  });
+
+  const upgradeState = spyOn(client, "getNakamaUpgrade").mockResolvedValue({
+    available: true,
+    rollbacks: [],
+    status: null,
+  });
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  cleanups.push(() => {
+    check.mockRestore();
+    upgradeState.mockRestore();
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  // SAFETY: VersionSettingsRow reads only user.isPlatformAdmin from this fixture.
+  const auth = { user: { isPlatformAdmin: true } } as AuthContextValue;
+
+  await act(async () => {
+    root.render(
+      <AuthContext.Provider value={auth}>
+        <QueryClientProvider client={new QueryClient()}>
+          <VersionSettingsRow updateCheckEnabled version="0.4.84-orca.1" />
+        </QueryClientProvider>
+      </AuthContext.Provider>
+    );
+  });
+  await settle();
+
+  expect(container.textContent).toContain("Upstream 0.4.87");
+  expect(
+    [...container.querySelectorAll("a")].map((link) => link.href)
+  ).toContain("https://github.com/ahmadrosid/nakama/releases/tag/v0.4.87");
+  // Upstream is never offered as an update.
+  expect(container.querySelector("button")?.textContent).not.toContain(
+    "Update to"
+  );
+});

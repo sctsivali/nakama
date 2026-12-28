@@ -331,21 +331,65 @@ export function isUpdateCheckEnabled(): boolean {
 
 // Written by the docs build from the root package.json. GitHub Pages has no
 // API rate limit, unlike api.github.com (60 calls per hour per IP).
-const LATEST_VERSION_URL = "https://ahmadrosid.github.io/nakama/version.txt";
+const UPSTREAM_VERSION_URL = "https://ahmadrosid.github.io/nakama/version.txt";
+
+const UPSTREAM_RELEASE_PAGE =
+  "https://github.com/ahmadrosid/nakama/releases/tag/v";
 
 const RELEASE_CACHE_MS = 10 * 60 * 1000;
 
 const RELEASE_FAILURE_CACHE_MS = 60 * 1000;
 
-let cachedRelease: { at: number; latest: string; releaseUrl: string } | null =
-  null;
+type ReleaseChannel = { pageUrl: string; versionUrl: string };
 
-let releaseFailedAt: number | null = null;
+type ReleaseChannels = { own: ReleaseChannel; upstream: ReleaseChannel | null };
+
+/** A fork sets NAKAMA_RELEASE_VERSION_URL so updates come only from its own
+ * releases. Upstream is then reported next to it, never offered as an update. */
+function releaseChannels(): ReleaseChannels {
+  const upstream = {
+    pageUrl: UPSTREAM_RELEASE_PAGE,
+    versionUrl: UPSTREAM_VERSION_URL,
+  };
+
+  const versionUrl = process.env.NAKAMA_RELEASE_VERSION_URL?.trim();
+
+  if (!versionUrl) {
+    return { own: upstream, upstream: null };
+  }
+
+  return {
+    own: {
+      pageUrl:
+        process.env.NAKAMA_RELEASE_PAGE_URL?.trim() || UPSTREAM_RELEASE_PAGE,
+      versionUrl,
+    },
+    upstream,
+  };
+}
+
+const releaseCache = new Map<
+  string,
+  { at: number; failedAt: number | null; latest: string | null }
+>();
+
+// X.Y.Z, or X.Y.Z-orca.N for a fork release built on upstream X.Y.Z.
+const VERSION_PATTERN = /^v?(\d+)\.(\d+)\.(\d+)(?:-orca\.(\d+))?$/;
+
+export function isReleaseVersion(version: string): boolean {
+  return VERSION_PATTERN.test(version.trim());
+}
 
 function versionParts(version: string): number[] | null {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
+  const match = VERSION_PATTERN.exec(version.trim());
 
-  return match ? match.slice(1).map(Number) : null;
+  return match ? match.slice(1).map((part) => Number(part ?? 0)) : null;
+}
+
+function formatVersion(parts: number[]): string {
+  const base = parts.slice(0, 3).join(".");
+
+  return parts[3] ? `${base}-orca.${parts[3]}` : base;
 }
 
 function isNewer(latest: string, current: string): boolean {
@@ -363,58 +407,84 @@ function isNewer(latest: string, current: string): boolean {
 
 /** Cached for 10 minutes; a failure is cached for 1 minute. A clock that moved
  * back before an entry was stored makes it stale too. */
+async function readLatestVersion(
+  url: string,
+  now: number
+): Promise<string | null> {
+  const cached = releaseCache.get(url);
+
+  if (
+    cached?.latest &&
+    now >= cached.at &&
+    now - cached.at <= RELEASE_CACHE_MS
+  ) {
+    return cached.latest;
+  }
+
+  if (
+    cached?.failedAt != null &&
+    now >= cached.failedAt &&
+    now - cached.failedAt <= RELEASE_FAILURE_CACHE_MS
+  ) {
+    return null;
+  }
+
+  let parts: number[] | null = null;
+
+  // The timeout also covers the body read, so text() can reject too.
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+
+    parts = response.ok ? versionParts(await response.text()) : null;
+  } catch {
+    parts = null;
+  }
+
+  if (!parts) {
+    releaseCache.set(url, { at: now, failedAt: now, latest: null });
+
+    return null;
+  }
+
+  const latest = formatVersion(parts);
+
+  releaseCache.set(url, { at: now, failedAt: null, latest });
+
+  return latest;
+}
+
 export async function checkNakamaVersion(
   current: string,
   now = Date.now()
 ): Promise<NakamaVersionResponse> {
-  if (
-    !cachedRelease ||
-    now < cachedRelease.at ||
-    now - cachedRelease.at > RELEASE_CACHE_MS
-  ) {
-    let parts: number[] | null = null;
+  const channels = releaseChannels();
+  const latest = await readLatestVersion(channels.own.versionUrl, now);
 
-    if (
-      releaseFailedAt === null ||
-      now < releaseFailedAt ||
-      now - releaseFailedAt > RELEASE_FAILURE_CACHE_MS
-    ) {
-      // The timeout also covers the body read, so text() can reject too.
-      try {
-        const response = await fetch(LATEST_VERSION_URL, {
-          signal: AbortSignal.timeout(10_000),
-        });
-
-        parts = response.ok ? versionParts(await response.text()) : null;
-      } catch {
-        parts = null;
-      }
-
-      releaseFailedAt = parts ? null : now;
-    }
-
-    if (!parts) {
-      throw new NakamaApiError(
-        "Could not read the latest Nakama version.",
-        502
-      );
-    }
-
-    const latest = parts.join(".");
-
-    cachedRelease = {
-      at: now,
-      latest,
-      releaseUrl: `https://github.com/ahmadrosid/nakama/releases/tag/v${latest}`,
-    };
+  if (!latest) {
+    throw new NakamaApiError("Could not read the latest Nakama version.", 502);
   }
 
-  return {
+  const result: NakamaVersionResponse = {
     current,
-    latest: cachedRelease.latest,
-    releaseUrl: cachedRelease.releaseUrl,
-    updateAvailable: isNewer(cachedRelease.latest, current),
+    latest,
+    releaseUrl: `${channels.own.pageUrl}${latest}`,
+    updateAvailable: isNewer(latest, current),
   };
+
+  if (channels.upstream) {
+    // Upstream is information only. When it is down the fork check still answers.
+    const upstream = await readLatestVersion(channels.upstream.versionUrl, now);
+
+    result.upstream = upstream
+      ? {
+          latest: upstream,
+          newer: isNewer(upstream, current),
+          releaseUrl: `${channels.upstream.pageUrl}${upstream}`,
+        }
+      : null;
+  }
+
+  return result;
 }
 
 const UPDATER_STALE_MS = 30_000;
@@ -431,7 +501,8 @@ function updaterDir(): string | null {
   return process.env.NAKAMA_UPDATER_DIR?.trim() || null;
 }
 
-const ARCHIVE_NAME = /^pre-upgrade-(\d+\.\d+\.\d+)-(\d{8}T\d{6}Z)\.tar\.gz$/;
+const ARCHIVE_NAME =
+  /^pre-upgrade-(\d+\.\d+\.\d+(?:-orca\.\d+)?)-(\d{8}T\d{6}Z)\.tar\.gz$/;
 
 /** The updater archives the data each time it leaves a version. */
 async function listRollbacks(

@@ -680,6 +680,8 @@ export interface NakamaVersionResponse {
   latest: string;
   releaseUrl: string;
   updateAvailable: boolean;
+  /** Only on a fork with its own release channel. Null when upstream is unreachable. */
+  upstream?: { latest: string; newer: boolean; releaseUrl: string } | null;
 }
 
 export interface NakamaUpgradeResponse {

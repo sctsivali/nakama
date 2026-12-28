@@ -156,6 +156,69 @@ describe("GET /v1/system/version", () => {
     });
   });
 
+  test("a fork release channel offers only its own releases and reports upstream", async () => {
+    process.env.NAKAMA_RELEASE_VERSION_URL = "https://fork.example/VERSION";
+    process.env.NAKAMA_RELEASE_PAGE_URL = "https://fork.example/releases/v";
+
+    try {
+      const fetched: string[] = [];
+
+      globalThis.fetch = asTestFetch(
+        mock(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          fetched.push(url);
+
+          return new Response(
+            url === "https://fork.example/VERSION"
+              ? "0.4.84-orca.2\n"
+              : "0.4.87"
+          );
+        })
+      );
+
+      // Later than every clock above, so no cached release is used.
+      const later = Date.now() + 12 * 60 * 60 * 1000;
+
+      expect(await checkNakamaVersion("0.4.84-orca.1", later)).toEqual({
+        current: "0.4.84-orca.1",
+        latest: "0.4.84-orca.2",
+        releaseUrl: "https://fork.example/releases/v0.4.84-orca.2",
+        updateAvailable: true,
+        upstream: {
+          latest: "0.4.87",
+          newer: true,
+          releaseUrl:
+            "https://github.com/ahmadrosid/nakama/releases/tag/v0.4.87",
+        },
+      });
+
+      expect(fetched).toContain("https://fork.example/VERSION");
+
+      const same = await checkNakamaVersion("0.4.84-orca.2", later);
+      expect(same.updateAvailable).toBe(false);
+
+      // Upstream down: the fork answer still comes, with upstream null.
+      globalThis.fetch = asTestFetch(
+        mock(async (input: RequestInfo | URL) =>
+          String(input) === "https://fork.example/VERSION"
+            ? new Response("0.4.87-orca.1")
+            : new Response("down", { status: 503 })
+        )
+      );
+
+      const down = await checkNakamaVersion(
+        "0.4.84-orca.2",
+        later + 24 * 60 * 60 * 1000
+      );
+
+      expect(down.latest).toBe("0.4.87-orca.1");
+      expect(down.upstream).toBeNull();
+    } finally {
+      delete process.env.NAKAMA_RELEASE_VERSION_URL;
+      delete process.env.NAKAMA_RELEASE_PAGE_URL;
+    }
+  });
+
   test("the Update button hands a newer version to a running updater, platform admins only, not org admins or members", async () => {
     const { app, authService, databaseAdapter } = createMinimalHonoApp({
       agent: { listProfiles: async () => ({ profiles: [] }) },

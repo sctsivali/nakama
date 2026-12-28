@@ -60,6 +60,13 @@ function accountInitials(name: string) {
   return letters.toUpperCase();
 }
 
+/** A fork names the newest upstream release it has not merged yet. */
+function UpstreamBadge() {
+  const upstream = useNakamaVersionQuery(true).data?.upstream;
+
+  return upstream?.newer ? <span> · Upstream {upstream.latest}</span> : null;
+}
+
 export function SidebarUserMenu() {
   const { user, activeOrg, logout, refreshSession } = useAuth();
   const { health } = useAppContext();
@@ -261,6 +268,7 @@ export function SidebarUserMenu() {
                               · Update available
                             </span>
                           ) : null}
+                          <UpstreamBadge />
                         </DropdownMenuItem>
                       ) : (
                         <p className="px-3.5 py-2 font-mono text-2xs text-muted-foreground tabular-nums">
